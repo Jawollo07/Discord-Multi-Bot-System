@@ -1,0 +1,4 @@
+dotenv
+discord
+click
+aioconsole
