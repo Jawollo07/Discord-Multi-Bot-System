@@ -118,6 +118,17 @@ PROCESSED_MESSAGES = deque(maxlen=2000)
 RUNNING_BOTS = {}
 
 
+def get_coordinator() -> "InteractiveBot | None":
+    """Choose the lowest-ID connected bot, so Bot 1 is not a single point of failure."""
+    ready = [bot for bot in RUNNING_BOTS.values() if bot.is_ready()]
+    return min(ready, key=lambda bot: int(bot.bot_id)) if ready else None
+
+
+async def get_bot_channel(bot: "InteractiveBot", channel_id: int):
+    channel = bot.get_channel(channel_id)
+    return channel if channel is not None else await bot.fetch_channel(channel_id)
+
+
 class InteractiveBot(commands.Bot):
     def __init__(self, bot_id: str):
         intents = discord.Intents.default()
@@ -130,12 +141,13 @@ class InteractiveBot(commands.Bot):
         click.secho(f"[*] Bot {self.bot_id} | {self.user} ist bereit.", fg="green")
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.channel.id == STATE["channel_id"] and self.bot_id == "1":
-            stamp = message.created_at.strftime("%H:%M:%S")
-            author = getattr(message.author, "display_name", message.author.name)
-            click.secho(f"[{stamp}] {author}: {message.content}", fg="cyan" if message.author.bot else "white")
-            if STATE["ai_enabled"] and not message.author.bot and message.webhook_id is None and message.content.strip():
-                await self.coordinate_replies(message)
+        if message.channel.id == STATE["channel_id"] and get_coordinator() is self:
+            if not message.author.bot and message.webhook_id is None:
+                stamp = message.created_at.strftime("%H:%M:%S")
+                author = getattr(message.author, "display_name", message.author.name)
+                click.secho(f"[{stamp}] {author}: {message.content}", fg="white")
+                if STATE["ai_enabled"] and message.content.strip():
+                    await self.coordinate_replies(message)
         await self.process_commands(message)
 
     def eligible_bots(self, message: discord.Message):
@@ -181,6 +193,7 @@ class InteractiveBot(commands.Bot):
 
             history.append({"role": "user", "content": f"{message.author.display_name}: {prompt}"})
 
+            any_success = False
             for index, bot in enumerate(participants):
                 messages = [
                     {
@@ -195,14 +208,24 @@ class InteractiveBot(commands.Bot):
                     *list(history),
                 ]
                 try:
-                    async with message.channel.typing():
+                    # Wichtig: Den Kanal über den jeweiligen Bot-Client beziehen.
+                    # Sonst würden sämtliche Antworten als Bot 1 erscheinen.
+                    bot_channel = await get_bot_channel(bot, message.channel.id)
+                    async with bot_channel.typing():
                         await asyncio.sleep(random.uniform(0.25, 0.65))
                         answer = (await OLLAMA.chat(messages)).strip()
                     if not answer:
                         continue
                     answer = answer[:AI_MAX_OUTPUT_CHARS]
-                    await message.channel.send(answer, allowed_mentions=AI_MENTION_POLICY)
-                    history.append({"role": "assistant", "content": f"[Bot {bot.bot_id}]: {answer}"})
+                    sent_message = await bot_channel.send(
+                        answer,
+                        allowed_mentions=AI_MENTION_POLICY,
+                    )
+                    history.append({
+                        "role": "assistant",
+                        "content": f"[Bot {bot.bot_id} / {bot.user}]: {answer}",
+                    })
+                    any_success = True
                     if index < len(participants) - 1 and AI_GLOBAL_COOLDOWN:
                         await asyncio.sleep(AI_GLOBAL_COOLDOWN)
                 except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as exc:
@@ -212,7 +235,8 @@ class InteractiveBot(commands.Bot):
                 except discord.HTTPException as exc:
                     click.secho(f"[Discord][Bot {bot.bot_id}] {exc}", fg="red")
 
-            LAST_AUTHOR_REPLY[key] = time.monotonic()
+            if any_success:
+                LAST_AUTHOR_REPLY[key] = time.monotonic()
 
 
 def get_targets(bots: dict[str, InteractiveBot], target: str) -> list[InteractiveBot]:
@@ -221,8 +245,13 @@ def get_targets(bots: dict[str, InteractiveBot], target: str) -> list[Interactiv
 
 async def send_message(bot: InteractiveBot, channel_id: int, content: str) -> bool:
     try:
-        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
-        await channel.send(content, allowed_mentions=AI_MENTION_POLICY)
+        channel = await get_bot_channel(bot, channel_id)
+        sent = await channel.send(content, allowed_mentions=AI_MENTION_POLICY)
+        if channel_id == STATE["channel_id"]:
+            CHANNEL_HISTORY[channel_id].append({
+                "role": "assistant",
+                "content": f"[Bot {bot.bot_id} / {bot.user}]: {content[:AI_MAX_OUTPUT_CHARS]}",
+            })
         return True
     except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
         click.secho(f"[Bot {bot.bot_id}] Senden fehlgeschlagen: {exc}", fg="red")
@@ -338,6 +367,7 @@ async def start_system() -> None:
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        RUNNING_BOTS.clear()
         await OLLAMA.close()
 
 
