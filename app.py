@@ -198,7 +198,7 @@ class InteractiveBot(commands.Bot):
                 if isinstance(referenced, discord.Message):
                     quoted = referenced.content[:500]
                     if quoted:
-                        prompt = f"Bezug auf Nachricht von {referenced.author.display_name}: {quoted}\\n\\nNachricht: {prompt}"
+                        prompt = f"Bezug auf Nachricht von {referenced.author.display_name}: {quoted}\n\nNachricht: {prompt}"
 
             history.append({"role": "user", "content": f"{message.author.display_name}: {prompt}"})
 
@@ -215,7 +215,7 @@ class InteractiveBot(commands.Bot):
                     {
                         "role": "system",
                         "content": (
-                            f"{bot.persona}\\nDu bist Discord-Bot {bot.bot_id}. "
+                            f"{bot.persona}\nDu bist Discord-Bot {bot.bot_id}. "
                             "Du kennst den gemeinsamen Verlauf dieses Kanals einschließlich "
                             "der Antworten anderer Bots. Wiederhole keine bereits gegebenen "
                             "Antworten und trage nur etwas bei, wenn es sinnvoll ist."
@@ -262,7 +262,7 @@ def get_targets(bots: dict[str, InteractiveBot], target: str) -> list[Interactiv
 async def send_message(bot: InteractiveBot, channel_id: int, content: str) -> bool:
     try:
         channel = await get_bot_channel(bot, channel_id)
-        sent = await channel.send(content, allowed_mentions=AI_MENTION_POLICY)
+        await channel.send(content, allowed_mentions=AI_MENTION_POLICY)
         if channel_id == STATE["channel_id"]:
             async with CHANNEL_LOCKS[channel_id]:
                 CHANNEL_HISTORY[channel_id].append({
