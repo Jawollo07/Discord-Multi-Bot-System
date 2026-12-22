@@ -144,12 +144,15 @@ class InteractiveBot(commands.Bot):
             if "all" in AI_BOT_IDS or bot.bot_id in AI_BOT_IDS
         ]
         mentioned_ids = {user.id for user in message.mentions}
-        mentioned_bots = [
-            bot for bot in configured
+        known_mentions = [
+            bot for bot in RUNNING_BOTS.values()
             if bot.user is not None and bot.user.id in mentioned_ids
         ]
-        # Bei einer direkten Bot-Erwähnung antwortet nur der/die erwähnte(n) Bot(s).
-        return mentioned_bots if mentioned_bots else configured
+        if known_mentions:
+            # Auch wenn ein erwähnter Bot per AI_BOT_IDS deaktiviert ist,
+            # dürfen die übrigen Bots nicht ersatzweise antworten.
+            return [bot for bot in known_mentions if bot in configured]
+        return configured
 
     async def coordinate_replies(self, message: discord.Message) -> None:
         if message.id in PROCESSED_MESSAGES:
