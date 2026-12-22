@@ -115,6 +115,7 @@ OLLAMA = OllamaClient()
 CHANNEL_HISTORY = defaultdict(lambda: deque(maxlen=HISTORY_MESSAGES * 2))
 CHANNEL_LOCKS = defaultdict(asyncio.Lock)
 LAST_AUTHOR_REPLY = {}
+CHANNEL_NEXT_BOT_INDEX = defaultdict(int)
 PROCESSED_MESSAGES = deque(maxlen=2000)
 RUNNING_BOTS = {}
 
@@ -171,15 +172,14 @@ class InteractiveBot(commands.Bot):
             bot for bot in RUNNING_BOTS.values()
             if "all" in AI_BOT_IDS or bot.bot_id in AI_BOT_IDS
         ]
-        mentioned_ids = {user.id for user in message.mentions}
-        known_mentions = [
-            bot for bot in RUNNING_BOTS.values()
-            if bot.user is not None and bot.user.id in mentioned_ids
-        ]
-        if known_mentions:
-            # Auch wenn ein erwähnter Bot per AI_BOT_IDS deaktiviert ist,
-            # dürfen die übrigen Bots nicht ersatzweise antworten.
-            return [bot for bot in known_mentions if bot in configured]
+        # Jede explizite Bot-Erwähnung unterdrückt die allgemeine Runde.
+        # So antworten bei Erwähnung eines fremden Bots nicht ersatzweise alle.
+        mentioned_ids = {user.id for user in message.mentions if user.bot}
+        if mentioned_ids:
+            return [
+                bot for bot in configured
+                if bot.user is not None and bot.user.id in mentioned_ids
+            ]
         return configured
 
     async def coordinate_replies(self, message: discord.Message) -> None:
@@ -208,6 +208,14 @@ class InteractiveBot(commands.Bot):
             participants = self.eligible_bots(message)
             if not participants:
                 return
+
+            # Bei normalen Nachrichten rotiert der Start-Bot pro Runde.
+            # Direkte Erwähnungen bleiben exklusiv beim angesprochenen Bot.
+            has_bot_mention = any(user.bot for user in message.mentions)
+            if not has_bot_mention and len(participants) > 1:
+                start = CHANNEL_NEXT_BOT_INDEX[message.channel.id] % len(participants)
+                participants = participants[start:] + participants[:start]
+                CHANNEL_NEXT_BOT_INDEX[message.channel.id] = (start + 1) % len(participants)
 
             any_success = False
             for index, bot in enumerate(participants):
