@@ -50,7 +50,6 @@ AI_TEMPERATURE = env_float("AI_TEMPERATURE", 0.85, 0)
 HISTORY_MESSAGES = env_int("AI_HISTORY_MESSAGES", 12)
 AI_MAX_CONCURRENT = env_int("AI_MAX_CONCURRENT", 2)
 AI_BOT_IDS = {x.strip() for x in os.getenv("AI_BOT_IDS", "all").split(",") if x.strip()}
-AI_REPLY_TO_BOTS = os.getenv("AI_REPLY_TO_BOTS", "false").lower() in {"1", "true", "yes"}
 AI_MAX_INPUT_CHARS = env_int("AI_MAX_INPUT_CHARS", 1800)
 AI_MAX_OUTPUT_CHARS = min(1900, env_int("AI_MAX_OUTPUT_CHARS", 1800))
 AI_MENTION_POLICY = discord.AllowedMentions.none()
@@ -140,7 +139,7 @@ class InteractiveBot(commands.Bot):
         is_human = not message.author.bot and message.webhook_id is None
         selected = "all" in AI_BOT_IDS or self.bot_id in AI_BOT_IDS
         if STATE["ai_enabled"] and selected and message.content.strip():
-            if is_human or (AI_REPLY_TO_BOTS and message.author.id != self.user.id):
+            if is_human:
                 await self.generate_reply(message)
 
         await self.process_commands(message)
