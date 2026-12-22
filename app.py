@@ -52,6 +52,7 @@ AI_MAX_CONCURRENT = env_int("AI_MAX_CONCURRENT", 2)
 AI_BOT_IDS = {x.strip() for x in os.getenv("AI_BOT_IDS", "all").split(",") if x.strip()}
 AI_MAX_INPUT_CHARS = env_int("AI_MAX_INPUT_CHARS", 1800)
 AI_MAX_OUTPUT_CHARS = min(1900, env_int("AI_MAX_OUTPUT_CHARS", 1800))
+AI_MAX_CONTEXT_CHARS = env_int("AI_MAX_CONTEXT_CHARS", 10000)
 AI_MENTION_POLICY = discord.AllowedMentions.none()
 
 
@@ -129,6 +130,21 @@ async def get_bot_channel(bot: "InteractiveBot", channel_id: int):
     return channel if channel is not None else await bot.fetch_channel(channel_id)
 
 
+def bounded_history(history) -> list[dict[str, str]]:
+    """Keep the newest shared context within a predictable prompt budget."""
+    selected = []
+    remaining = AI_MAX_CONTEXT_CHARS
+    for item in reversed(history):
+        content = item["content"]
+        if remaining <= 0:
+            break
+        if len(content) > remaining:
+            content = content[-remaining:]
+        selected.append({"role": item["role"], "content": content})
+        remaining -= len(content)
+    return list(reversed(selected))
+
+
 class InteractiveBot(commands.Bot):
     def __init__(self, bot_id: str):
         intents = discord.Intents.default()
@@ -175,13 +191,6 @@ class InteractiveBot(commands.Bot):
             PROCESSED_MESSAGES.append(message.id)
 
             key = (message.channel.id, message.author.id)
-            if time.monotonic() - LAST_AUTHOR_REPLY.get(key, 0.0) < AI_COOLDOWN:
-                return
-
-            participants = self.eligible_bots(message)
-            if not participants:
-                return
-
             history = CHANNEL_HISTORY[message.channel.id]
             prompt = message.content[:AI_MAX_INPUT_CHARS]
             if message.reference and message.reference.resolved:
@@ -192,6 +201,13 @@ class InteractiveBot(commands.Bot):
                         prompt = f"Bezug auf Nachricht von {referenced.author.display_name}: {quoted}\\n\\nNachricht: {prompt}"
 
             history.append({"role": "user", "content": f"{message.author.display_name}: {prompt}"})
+
+            if time.monotonic() - LAST_AUTHOR_REPLY.get(key, 0.0) < AI_COOLDOWN:
+                return
+
+            participants = self.eligible_bots(message)
+            if not participants:
+                return
 
             any_success = False
             for index, bot in enumerate(participants):
@@ -205,7 +221,7 @@ class InteractiveBot(commands.Bot):
                             "Antworten und trage nur etwas bei, wenn es sinnvoll ist."
                         ),
                     },
-                    *list(history),
+                    *bounded_history(history),
                 ]
                 try:
                     # Wichtig: Den Kanal über den jeweiligen Bot-Client beziehen.
@@ -217,7 +233,7 @@ class InteractiveBot(commands.Bot):
                     if not answer:
                         continue
                     answer = answer[:AI_MAX_OUTPUT_CHARS]
-                    sent_message = await bot_channel.send(
+                    await bot_channel.send(
                         answer,
                         allowed_mentions=AI_MENTION_POLICY,
                     )
@@ -248,10 +264,11 @@ async def send_message(bot: InteractiveBot, channel_id: int, content: str) -> bo
         channel = await get_bot_channel(bot, channel_id)
         sent = await channel.send(content, allowed_mentions=AI_MENTION_POLICY)
         if channel_id == STATE["channel_id"]:
-            CHANNEL_HISTORY[channel_id].append({
-                "role": "assistant",
-                "content": f"[Bot {bot.bot_id} / {bot.user}]: {content[:AI_MAX_OUTPUT_CHARS]}",
-            })
+            async with CHANNEL_LOCKS[channel_id]:
+                CHANNEL_HISTORY[channel_id].append({
+                    "role": "assistant",
+                    "content": f"[Bot {bot.bot_id} / {bot.user}]: {content[:AI_MAX_OUTPUT_CHARS]}",
+                })
         return True
     except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
         click.secho(f"[Bot {bot.bot_id}] Senden fehlgeschlagen: {exc}", fg="red")
