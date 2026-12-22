@@ -69,8 +69,8 @@ Aktiviere `AI_MODE=ollama`, um den KI-Modus direkt beim Start einzuschalten. Alt
 - Standardmäßig antworten die Bots nur auf menschliche Nachrichten im ausgewählten Kanal.
 - Bot- und Webhook-Nachrichten werden immer ignoriert. Bot-zu-Bot-Antworten sind bewusst nicht aktivierbar, damit keine Antwortschleifen entstehen.
 - `AI_BOT_IDS` erlaubt, nur ausgewählte Bots automatisch antworten zu lassen.
-- Ohne Bot-Erwähnung antworten alle ausgewählten Bots nacheinander; jeder erhält die Antworten seiner Vorgänger als Kontext.
-- Bei einer direkten Erwähnung eines bekannten Bots antwortet nur dieser Bot. Ist er durch `AI_BOT_IDS` deaktiviert, antwortet niemand ersatzweise.
+- Ohne Bot-Erwähnung antworten alle ausgewählten Bots nacheinander; jeder erhält die Antworten seiner Vorgänger als Kontext. Die Reihenfolge rotiert zwischen den Gesprächsrunden.
+- Bei einer direkten Erwähnung eines Bots antwortet nur der/die erwähnte(n) Bot(s). Ist der erwähnte Bot nicht Teil dieses Systems oder durch `AI_BOT_IDS` deaktiviert, antwortet kein anderer Bot ersatzweise.
 - Pro Nutzer und Kanal gibt es einen Cooldown für die gesamte Bot-Runde; zwischen den Bot-Antworten gilt eine kurze Pause.
 - Antworten werden auf Discord-kompatible Länge begrenzt und @Mentions nicht automatisch aufgelöst.
 - Der gemeinsame Gesprächskontext wird je Kanal nur im Arbeitsspeicher gehalten und beim Beenden verworfen.
