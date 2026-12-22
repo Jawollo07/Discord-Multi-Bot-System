@@ -43,7 +43,7 @@ STATE = {
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1").strip()
 OLLAMA_TIMEOUT = env_float("OLLAMA_TIMEOUT", 90, 1)
-AI_COOLDOWN = env_float("AI_COOLDOWN_SECONDS", 20, 0)
+AI_COOLDOWN = env_float("AI_COOLDOWN_SECONDS", 0, 0)
 AI_GLOBAL_COOLDOWN = env_float("AI_GLOBAL_COOLDOWN_SECONDS", 2, 0)
 AI_MAX_TOKENS = env_int("AI_MAX_TOKENS", 180)
 AI_TEMPERATURE = env_float("AI_TEMPERATURE", 0.85, 0)
@@ -109,6 +109,15 @@ class OllamaClient:
 OLLAMA = OllamaClient()
 
 
+
+# Gemeinsamer Verlauf pro Kanal: Jeder Bot sieht die Antworten der vorherigen Bots.
+CHANNEL_HISTORY = defaultdict(lambda: deque(maxlen=HISTORY_MESSAGES * 2))
+CHANNEL_LOCKS = defaultdict(asyncio.Lock)
+LAST_AUTHOR_REPLY = {}
+PROCESSED_MESSAGES = deque(maxlen=2000)
+RUNNING_BOTS = {}
+
+
 class InteractiveBot(commands.Bot):
     def __init__(self, bot_id: str):
         intents = discord.Intents.default()
@@ -116,81 +125,94 @@ class InteractiveBot(commands.Bot):
         super().__init__(command_prefix="!", intents=intents)
         self.bot_id = bot_id
         self.persona = bot_persona(bot_id)
-        self.history: dict[tuple[int, int], Deque[dict[str, str]]] = defaultdict(
-            lambda: deque(maxlen=HISTORY_MESSAGES)
-        )
-        self.last_reply: dict[tuple[int, int], float] = {}
-        self.last_global_reply = 0.0
-        self.reply_locks: dict[tuple[int, int], asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def on_ready(self) -> None:
         click.secho(f"[*] Bot {self.bot_id} | {self.user} ist bereit.", fg="green")
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.channel.id != STATE["channel_id"] or message.author.id == self.user.id:
-            await self.process_commands(message)
-            return
-
-        if self.bot_id == "1":
+        if message.channel.id == STATE["channel_id"] and self.bot_id == "1":
             stamp = message.created_at.strftime("%H:%M:%S")
             author = getattr(message.author, "display_name", message.author.name)
             click.secho(f"[{stamp}] {author}: {message.content}", fg="cyan" if message.author.bot else "white")
-
-        is_human = not message.author.bot and message.webhook_id is None
-        selected = "all" in AI_BOT_IDS or self.bot_id in AI_BOT_IDS
-        if STATE["ai_enabled"] and selected and message.content.strip():
-            if is_human:
-                await self.generate_reply(message)
-
+            if STATE["ai_enabled"] and not message.author.bot and message.webhook_id is None and message.content.strip():
+                await self.coordinate_replies(message)
         await self.process_commands(message)
 
-    async def generate_reply(self, message: discord.Message) -> None:
-        key = (message.channel.id, message.author.id)
-        async with self.reply_locks[key]:
-            now = time.monotonic()
-            if now - self.last_reply.get(key, 0.0) < AI_COOLDOWN:
+    def eligible_bots(self, message: discord.Message):
+        configured = [
+            bot for bot in RUNNING_BOTS.values()
+            if "all" in AI_BOT_IDS or bot.bot_id in AI_BOT_IDS
+        ]
+        mentioned_ids = {user.id for user in message.mentions}
+        known_mentions = [
+            bot for bot in RUNNING_BOTS.values()
+            if bot.user is not None and bot.user.id in mentioned_ids
+        ]
+        if known_mentions:
+            # Auch wenn ein erwähnter Bot per AI_BOT_IDS deaktiviert ist,
+            # dürfen die übrigen Bots nicht ersatzweise antworten.
+            return [bot for bot in known_mentions if bot in configured]
+        return configured
+
+    async def coordinate_replies(self, message: discord.Message) -> None:
+        if message.id in PROCESSED_MESSAGES:
+            return
+        async with CHANNEL_LOCKS[message.channel.id]:
+            if message.id in PROCESSED_MESSAGES:
                 return
-            if now - self.last_global_reply < AI_GLOBAL_COOLDOWN:
+            PROCESSED_MESSAGES.append(message.id)
+
+            key = (message.channel.id, message.author.id)
+            if time.monotonic() - LAST_AUTHOR_REPLY.get(key, 0.0) < AI_COOLDOWN:
                 return
 
-            history = self.history[key]
+            participants = self.eligible_bots(message)
+            if not participants:
+                return
+
+            history = CHANNEL_HISTORY[message.channel.id]
             prompt = message.content[:AI_MAX_INPUT_CHARS]
             if message.reference and message.reference.resolved:
                 referenced = message.reference.resolved
                 if isinstance(referenced, discord.Message):
                     quoted = referenced.content[:500]
                     if quoted:
-                        prompt = f"Bezug auf Nachricht von {referenced.author.display_name}: {quoted}\n\nNachricht: {prompt}"
+                        prompt = f"Bezug auf Nachricht von {referenced.author.display_name}: {quoted}\\n\\nNachricht: {prompt}"
 
-            request_history = [*history, {
-                "role": "user",
-                "content": f"{message.author.display_name}: {prompt}",
-            }]
-            messages = [{"role": "system", "content": self.persona}, *request_history]
+            history.append({"role": "user", "content": f"{message.author.display_name}: {prompt}"})
 
-            try:
-                async with message.channel.typing():
-                    await asyncio.sleep(random.uniform(0.25, 0.9))
-                    answer = (await OLLAMA.chat(messages)).strip()
-                if not answer:
-                    return
-                answer = answer[:AI_MAX_OUTPUT_CHARS]
-                await message.reply(
-                    answer,
-                    mention_author=False,
-                    allowed_mentions=AI_MENTION_POLICY,
-                )
-                # Nur erfolgreiche Antworten werden in den Verlauf und Cooldown übernommen.
-                history.append(request_history[-1])
-                history.append({"role": "assistant", "content": answer})
-                self.last_reply[key] = time.monotonic()
-                self.last_global_reply = time.monotonic()
-            except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as exc:
-                click.secho(f"[Ollama][Bot {self.bot_id}] {exc}", fg="red")
-            except discord.Forbidden:
-                click.secho(f"[Discord][Bot {self.bot_id}] Keine Sendeberechtigung.", fg="red")
-            except discord.HTTPException as exc:
-                click.secho(f"[Discord][Bot {self.bot_id}] {exc}", fg="red")
+            for index, bot in enumerate(participants):
+                messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            f"{bot.persona}\\nDu bist Discord-Bot {bot.bot_id}. "
+                            "Du kennst den gemeinsamen Verlauf dieses Kanals einschließlich "
+                            "der Antworten anderer Bots. Wiederhole keine bereits gegebenen "
+                            "Antworten und trage nur etwas bei, wenn es sinnvoll ist."
+                        ),
+                    },
+                    *list(history),
+                ]
+                try:
+                    async with message.channel.typing():
+                        await asyncio.sleep(random.uniform(0.25, 0.65))
+                        answer = (await OLLAMA.chat(messages)).strip()
+                    if not answer:
+                        continue
+                    answer = answer[:AI_MAX_OUTPUT_CHARS]
+                    await message.channel.send(answer, allowed_mentions=AI_MENTION_POLICY)
+                    history.append({"role": "assistant", "content": f"[Bot {bot.bot_id}]: {answer}"})
+                    if index < len(participants) - 1 and AI_GLOBAL_COOLDOWN:
+                        await asyncio.sleep(AI_GLOBAL_COOLDOWN)
+                except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as exc:
+                    click.secho(f"[Ollama][Bot {bot.bot_id}] {exc}", fg="red")
+                except discord.Forbidden:
+                    click.secho(f"[Discord][Bot {bot.bot_id}] Keine Sendeberechtigung.", fg="red")
+                except discord.HTTPException as exc:
+                    click.secho(f"[Discord][Bot {bot.bot_id}] {exc}", fg="red")
+
+            LAST_AUTHOR_REPLY[key] = time.monotonic()
 
 
 def get_targets(bots: dict[str, InteractiveBot], target: str) -> list[InteractiveBot]:
@@ -301,6 +323,7 @@ async def start_system() -> None:
         raise RuntimeError(f"AI_BOT_IDS enthält unbekannte Bot-IDs: {', '.join(sorted(unknown))}")
 
     bots = {bot_id: InteractiveBot(bot_id) for bot_id in token_map}
+    RUNNING_BOTS.update(bots)
     tasks: list[asyncio.Task] = []
     await OLLAMA.start()
     try:
