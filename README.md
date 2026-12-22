@@ -49,6 +49,7 @@ Aktiviere `AI_MODE=ollama`, um den KI-Modus direkt beim Start einzuschalten. Alt
 | `AI_MAX_CONCURRENT` | `2` | Maximale gleichzeitige Ollama-Anfragen |
 | `AI_MAX_INPUT_CHARS` | `1800` | Maximale Länge einer eingehenden Nachricht im Prompt |
 | `AI_MAX_OUTPUT_CHARS` | `1800` | Maximale Länge einer Bot-Antwort (höchstens 1900) |
+| `AI_MAX_CONTEXT_CHARS` | `10000` | Zeichenbudget für den gemeinsamen Gesprächskontext |
 | `AI_HISTORY_MESSAGES` | `12` | Größe des gemeinsamen Kanalverlaufs (intern bis zu doppelt so viele Einträge) |
 | `AI_MAX_TOKENS` | `180` | Maximale Antwortlänge in Tokens |
 | `AI_TEMPERATURE` | `0.85` | Kreativität |
@@ -68,15 +69,18 @@ Aktiviere `AI_MODE=ollama`, um den KI-Modus direkt beim Start einzuschalten. Alt
 - Standardmäßig antworten die Bots nur auf menschliche Nachrichten im ausgewählten Kanal.
 - Bot- und Webhook-Nachrichten werden immer ignoriert. Bot-zu-Bot-Antworten sind bewusst nicht aktivierbar, damit keine Antwortschleifen entstehen.
 - `AI_BOT_IDS` erlaubt, nur ausgewählte Bots automatisch antworten zu lassen.
-- Ohne Bot-Erwähnung antworten alle ausgewählten Bots nacheinander; jeder erhält die Antworten seiner Vorgänger als Kontext.
-- Bei einer direkten Erwähnung eines bekannten Bots antwortet nur dieser Bot. Ist er durch `AI_BOT_IDS` deaktiviert, antwortet niemand ersatzweise.
+- Ohne Bot-Erwähnung antworten alle ausgewählten Bots nacheinander; jeder erhält die Antworten seiner Vorgänger als Kontext. Die Reihenfolge rotiert zwischen den Gesprächsrunden.
+- Bei einer direkten Erwähnung eines Bots antwortet nur der/die erwähnte(n) Bot(s). Ist der erwähnte Bot nicht Teil dieses Systems oder durch `AI_BOT_IDS` deaktiviert, antwortet kein anderer Bot ersatzweise.
 - Pro Nutzer und Kanal gibt es einen Cooldown für die gesamte Bot-Runde; zwischen den Bot-Antworten gilt eine kurze Pause.
 - Antworten werden auf Discord-kompatible Länge begrenzt und @Mentions nicht automatisch aufgelöst.
 - Der gemeinsame Gesprächskontext wird je Kanal nur im Arbeitsspeicher gehalten und beim Beenden verworfen.
 - HTTP-Verbindungen zu Ollama werden wiederverwendet; Anfragen sind zeitlich und parallel begrenzt.
 - Ein fehlgeschlagener Ollama-Aufruf verbraucht keinen Nutzer-Cooldown.
 - Antworten verwenden standardmäßig keine auflösbaren @Mentions.
-- Bot 1 koordiniert eingehende Nachrichten, damit jede Nachricht nur eine Bot-Runde auslöst und Antworten in Reihenfolge in den gemeinsamen Verlauf gelangen.
+- Der niedrigste verbundene Bot übernimmt die Koordination. Fällt Bot 1 aus, kann ein anderer verbundener Bot übernehmen.
+- Jeder Teilnehmer sendet über seinen eigenen Discord-Client; Antworten erscheinen daher unter dem richtigen Bot-Konto.
+- Der gemeinsame Verlauf ist zusätzlich durch `AI_MAX_CONTEXT_CHARS` begrenzt, damit lange Chats keine unbegrenzt großen Ollama-Prompts erzeugen.
+- Manuell über die CLI gesendete Nachrichten werden ebenfalls in den Kanalverlauf aufgenommen.
 - Der KI-Modus ist optional; ohne `AI_MODE=ollama` funktioniert die manuelle CLI weiterhin.
 
 Bitte beachte die Discord Developer Terms und die Regeln des Servers. Automatische Antworten sollten in einem dafür vorgesehenen Kanal und transparent als Bot-Nachrichten eingesetzt werden.
