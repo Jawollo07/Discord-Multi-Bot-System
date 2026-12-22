@@ -48,7 +48,7 @@ Aktiviere `AI_MODE=ollama`, um den KI-Modus direkt beim Start einzuschalten. Alt
 | `AI_HISTORY_MESSAGES` | `12` | Gesprächsnachrichten im Kontext je Nutzer und Bot |
 | `AI_MAX_TOKENS` | `180` | Maximale Antwortlänge in Tokens |
 | `AI_TEMPERATURE` | `0.85` | Kreativität |
-| `AI_REPLY_TO_BOTS` | `false` | Bot-zu-Bot-Antworten; standardmäßig aus, um Endlosschleifen zu verhindern |
+| – | – | Bot-zu-Bot-Antworten sind absichtlich deaktiviert, um Antwortschleifen zu verhindern |
 
 ## CLI
 
@@ -62,7 +62,7 @@ Aktiviere `AI_MODE=ollama`, um den KI-Modus direkt beim Start einzuschalten. Alt
 ## Verhalten und Schutzmaßnahmen
 
 - Standardmäßig antworten die Bots nur auf menschliche Nachrichten im ausgewählten Kanal.
-- Bot-Nachrichten werden ignoriert. So entsteht keine unendliche Bot-zu-Bot-Konversation.
+- Bot- und Webhook-Nachrichten werden immer ignoriert. Bot-zu-Bot-Antworten sind bewusst nicht aktivierbar, damit keine Antwortschleifen entstehen.
 - `AI_BOT_IDS` erlaubt, nur ausgewählte Bots automatisch antworten zu lassen.
 - Pro Bot gibt es einen Cooldown je Nutzer und einen globalen Mindestabstand.
 - Antworten werden auf Discord-kompatible Länge begrenzt und @Mentions nicht automatisch aufgelöst.
