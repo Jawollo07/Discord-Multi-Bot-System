@@ -52,6 +52,7 @@ AI_MAX_CONCURRENT = env_int("AI_MAX_CONCURRENT", 2)
 AI_BOT_IDS = {x.strip() for x in os.getenv("AI_BOT_IDS", "all").split(",") if x.strip()}
 AI_MAX_INPUT_CHARS = env_int("AI_MAX_INPUT_CHARS", 1800)
 AI_MAX_OUTPUT_CHARS = min(1900, env_int("AI_MAX_OUTPUT_CHARS", 1800))
+AI_MAX_CONTEXT_CHARS = env_int("AI_MAX_CONTEXT_CHARS", 10000)
 AI_MENTION_POLICY = discord.AllowedMentions.none()
 
 
@@ -114,8 +115,35 @@ OLLAMA = OllamaClient()
 CHANNEL_HISTORY = defaultdict(lambda: deque(maxlen=HISTORY_MESSAGES * 2))
 CHANNEL_LOCKS = defaultdict(asyncio.Lock)
 LAST_AUTHOR_REPLY = {}
+CHANNEL_NEXT_BOT_INDEX = defaultdict(int)
 PROCESSED_MESSAGES = deque(maxlen=2000)
 RUNNING_BOTS = {}
+
+
+def get_coordinator() -> "InteractiveBot | None":
+    """Choose the lowest-ID connected bot, so Bot 1 is not a single point of failure."""
+    ready = [bot for bot in RUNNING_BOTS.values() if bot.is_ready()]
+    return min(ready, key=lambda bot: int(bot.bot_id)) if ready else None
+
+
+async def get_bot_channel(bot: "InteractiveBot", channel_id: int):
+    channel = bot.get_channel(channel_id)
+    return channel if channel is not None else await bot.fetch_channel(channel_id)
+
+
+def bounded_history(history) -> list[dict[str, str]]:
+    """Keep the newest shared context within a predictable prompt budget."""
+    selected = []
+    remaining = AI_MAX_CONTEXT_CHARS
+    for item in reversed(history):
+        content = item["content"]
+        if remaining <= 0:
+            break
+        if len(content) > remaining:
+            content = content[-remaining:]
+        selected.append({"role": item["role"], "content": content})
+        remaining -= len(content)
+    return list(reversed(selected))
 
 
 class InteractiveBot(commands.Bot):
@@ -130,12 +158,13 @@ class InteractiveBot(commands.Bot):
         click.secho(f"[*] Bot {self.bot_id} | {self.user} ist bereit.", fg="green")
 
     async def on_message(self, message: discord.Message) -> None:
-        if message.channel.id == STATE["channel_id"] and self.bot_id == "1":
-            stamp = message.created_at.strftime("%H:%M:%S")
-            author = getattr(message.author, "display_name", message.author.name)
-            click.secho(f"[{stamp}] {author}: {message.content}", fg="cyan" if message.author.bot else "white")
-            if STATE["ai_enabled"] and not message.author.bot and message.webhook_id is None and message.content.strip():
-                await self.coordinate_replies(message)
+        if message.channel.id == STATE["channel_id"] and get_coordinator() is self:
+            if not message.author.bot and message.webhook_id is None:
+                stamp = message.created_at.strftime("%H:%M:%S")
+                author = getattr(message.author, "display_name", message.author.name)
+                click.secho(f"[{stamp}] {author}: {message.content}", fg="white")
+                if STATE["ai_enabled"] and message.content.strip():
+                    await self.coordinate_replies(message)
         await self.process_commands(message)
 
     def eligible_bots(self, message: discord.Message):
@@ -143,15 +172,14 @@ class InteractiveBot(commands.Bot):
             bot for bot in RUNNING_BOTS.values()
             if "all" in AI_BOT_IDS or bot.bot_id in AI_BOT_IDS
         ]
-        mentioned_ids = {user.id for user in message.mentions}
-        known_mentions = [
-            bot for bot in RUNNING_BOTS.values()
-            if bot.user is not None and bot.user.id in mentioned_ids
-        ]
-        if known_mentions:
-            # Auch wenn ein erwähnter Bot per AI_BOT_IDS deaktiviert ist,
-            # dürfen die übrigen Bots nicht ersatzweise antworten.
-            return [bot for bot in known_mentions if bot in configured]
+        # Jede explizite Bot-Erwähnung unterdrückt die allgemeine Runde.
+        # So antworten bei Erwähnung eines fremden Bots nicht ersatzweise alle.
+        mentioned_ids = {user.id for user in message.mentions if user.bot}
+        if mentioned_ids:
+            return [
+                bot for bot in configured
+                if bot.user is not None and bot.user.id in mentioned_ids
+            ]
         return configured
 
     async def coordinate_replies(self, message: discord.Message) -> None:
@@ -163,13 +191,6 @@ class InteractiveBot(commands.Bot):
             PROCESSED_MESSAGES.append(message.id)
 
             key = (message.channel.id, message.author.id)
-            if time.monotonic() - LAST_AUTHOR_REPLY.get(key, 0.0) < AI_COOLDOWN:
-                return
-
-            participants = self.eligible_bots(message)
-            if not participants:
-                return
-
             history = CHANNEL_HISTORY[message.channel.id]
             prompt = message.content[:AI_MAX_INPUT_CHARS]
             if message.reference and message.reference.resolved:
@@ -177,32 +198,58 @@ class InteractiveBot(commands.Bot):
                 if isinstance(referenced, discord.Message):
                     quoted = referenced.content[:500]
                     if quoted:
-                        prompt = f"Bezug auf Nachricht von {referenced.author.display_name}: {quoted}\\n\\nNachricht: {prompt}"
+                        prompt = f"Bezug auf Nachricht von {referenced.author.display_name}: {quoted}\n\nNachricht: {prompt}"
 
             history.append({"role": "user", "content": f"{message.author.display_name}: {prompt}"})
 
+            if time.monotonic() - LAST_AUTHOR_REPLY.get(key, 0.0) < AI_COOLDOWN:
+                return
+
+            participants = self.eligible_bots(message)
+            if not participants:
+                return
+
+            # Bei normalen Nachrichten rotiert der Start-Bot pro Runde.
+            # Direkte Erwähnungen bleiben exklusiv beim angesprochenen Bot.
+            has_bot_mention = any(user.bot for user in message.mentions)
+            if not has_bot_mention and len(participants) > 1:
+                start = CHANNEL_NEXT_BOT_INDEX[message.channel.id] % len(participants)
+                participants = participants[start:] + participants[:start]
+                CHANNEL_NEXT_BOT_INDEX[message.channel.id] = (start + 1) % len(participants)
+
+            any_success = False
             for index, bot in enumerate(participants):
                 messages = [
                     {
                         "role": "system",
                         "content": (
-                            f"{bot.persona}\\nDu bist Discord-Bot {bot.bot_id}. "
+                            f"{bot.persona}\nDu bist Discord-Bot {bot.bot_id}. "
                             "Du kennst den gemeinsamen Verlauf dieses Kanals einschließlich "
                             "der Antworten anderer Bots. Wiederhole keine bereits gegebenen "
                             "Antworten und trage nur etwas bei, wenn es sinnvoll ist."
                         ),
                     },
-                    *list(history),
+                    *bounded_history(history),
                 ]
                 try:
-                    async with message.channel.typing():
+                    # Wichtig: Den Kanal über den jeweiligen Bot-Client beziehen.
+                    # Sonst würden sämtliche Antworten als Bot 1 erscheinen.
+                    bot_channel = await get_bot_channel(bot, message.channel.id)
+                    async with bot_channel.typing():
                         await asyncio.sleep(random.uniform(0.25, 0.65))
                         answer = (await OLLAMA.chat(messages)).strip()
                     if not answer:
                         continue
                     answer = answer[:AI_MAX_OUTPUT_CHARS]
-                    await message.channel.send(answer, allowed_mentions=AI_MENTION_POLICY)
-                    history.append({"role": "assistant", "content": f"[Bot {bot.bot_id}]: {answer}"})
+                    await bot_channel.send(
+                        answer,
+                        allowed_mentions=AI_MENTION_POLICY,
+                    )
+                    history.append({
+                        "role": "assistant",
+                        "content": f"[Bot {bot.bot_id} / {bot.user}]: {answer}",
+                    })
+                    any_success = True
                     if index < len(participants) - 1 and AI_GLOBAL_COOLDOWN:
                         await asyncio.sleep(AI_GLOBAL_COOLDOWN)
                 except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as exc:
@@ -212,7 +259,8 @@ class InteractiveBot(commands.Bot):
                 except discord.HTTPException as exc:
                     click.secho(f"[Discord][Bot {bot.bot_id}] {exc}", fg="red")
 
-            LAST_AUTHOR_REPLY[key] = time.monotonic()
+            if any_success:
+                LAST_AUTHOR_REPLY[key] = time.monotonic()
 
 
 def get_targets(bots: dict[str, InteractiveBot], target: str) -> list[InteractiveBot]:
@@ -221,8 +269,14 @@ def get_targets(bots: dict[str, InteractiveBot], target: str) -> list[Interactiv
 
 async def send_message(bot: InteractiveBot, channel_id: int, content: str) -> bool:
     try:
-        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+        channel = await get_bot_channel(bot, channel_id)
         await channel.send(content, allowed_mentions=AI_MENTION_POLICY)
+        if channel_id == STATE["channel_id"]:
+            async with CHANNEL_LOCKS[channel_id]:
+                CHANNEL_HISTORY[channel_id].append({
+                    "role": "assistant",
+                    "content": f"[Bot {bot.bot_id} / {bot.user}]: {content[:AI_MAX_OUTPUT_CHARS]}",
+                })
         return True
     except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
         click.secho(f"[Bot {bot.bot_id}] Senden fehlgeschlagen: {exc}", fg="red")
@@ -338,6 +392,7 @@ async def start_system() -> None:
             if not task.done():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        RUNNING_BOTS.clear()
         await OLLAMA.close()
 
 
