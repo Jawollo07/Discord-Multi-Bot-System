@@ -44,7 +44,7 @@ Aktiviere `AI_MODE=ollama`, um den KI-Modus direkt beim Start einzuschalten. Alt
 | `AI_BOT_IDS` | `all` | `all` oder kommaseparierte Bot-IDs, z. B. `1,3` |
 | `AI_SYSTEM_PROMPT` | – | Gemeinsame Persona/Systemanweisung |
 | `BOT_1_PERSONA`, ... | gemeinsamer Prompt | Individuelle Persona pro Bot |
-| `AI_COOLDOWN_SECONDS` | `20` | Mindestabstand je Nutzer und Kanal nach einer abgeschlossenen Bot-Runde |
+| `AI_COOLDOWN_SECONDS` | `0` | Mindestabstand je Nutzer und Kanal nach einer abgeschlossenen Bot-Runde |
 | `AI_GLOBAL_COOLDOWN_SECONDS` | `2` | Pause zwischen den Antworten innerhalb einer Bot-Runde |
 | `AI_MAX_CONCURRENT` | `2` | Maximale gleichzeitige Ollama-Anfragen |
 | `AI_MAX_INPUT_CHARS` | `1800` | Maximale Länge einer eingehenden Nachricht im Prompt |
