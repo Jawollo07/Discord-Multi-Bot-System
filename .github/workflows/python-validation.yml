@@ -2,7 +2,7 @@ name: Python validation
 
 on:
   push:
-    branches: [main, "feature/**", "improve/**"]
+    branches: [main, "feature/**", "improve/**", "fix/**"]
   pull_request:
 
 jobs:
